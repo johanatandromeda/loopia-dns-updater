@@ -23,3 +23,6 @@ jobs:
 
     - name: Build
       run: ./build.sh
+
+    - name: Test
+      run: go vet ./... && go test ./...
