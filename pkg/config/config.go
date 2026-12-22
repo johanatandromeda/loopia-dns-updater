@@ -1,16 +1,19 @@
 package config
 
 import (
+	"errors"
 	"gopkg.in/yaml.v2"
 	"log"
 	"os"
+	"strings"
 )
 
 type Config struct {
 	Domains []Domain `yaml:"domains"`
 	Loopia  struct {
-		Username string `yaml:"username"`
-		Password string `yaml:"password"`
+		Username     string `yaml:"username"`
+		Password     string `yaml:"password"`
+		PasswordFile string `yaml:"passwordFile"`
 	} `yaml:"loopia"`
 	ExecuteOnChange string `yaml:"executeOnChange"`
 }
@@ -45,6 +48,17 @@ func ReadConfig(fileName string) (Config, error) {
 	err = decoder.Decode(&cfg)
 	if err != nil {
 		return cfg, err
+	}
+	if cfg.Loopia.PasswordFile != "" {
+		if cfg.Loopia.Password != "" {
+			return cfg, errors.New("Set either loopia.password or loopia.passwordFile, not both")
+		}
+		password, err := os.ReadFile(cfg.Loopia.PasswordFile)
+		if err != nil {
+			return cfg, err
+		}
+		// Most editors end a file with a newline, which is not part of the password.
+		cfg.Loopia.Password = strings.TrimRight(string(password), "\r\n")
 	}
 	cfg.SanityCheck()
 	return cfg, nil

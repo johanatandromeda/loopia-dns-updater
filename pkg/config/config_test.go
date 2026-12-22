@@ -43,3 +43,33 @@ executeOnChange: /bin/hook
 		})
 	}
 }
+
+func TestReadConfigPasswordFile(t *testing.T) {
+	passwordFile := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(passwordFile, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, login string
+		wantErr     bool
+	}{
+		{"password file", "passwordFile: " + passwordFile, false},
+		{"both", "password: secret\n  passwordFile: " + passwordFile, true},
+		{"missing file", "passwordFile: " + passwordFile + ".missing", true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fileName := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(fileName, []byte("loopia:\n  "+test.login+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			conf, err := ReadConfig(fileName)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("Expected error %t, got %v", test.wantErr, err)
+			}
+			if !test.wantErr && conf.Loopia.Password != "secret" {
+				t.Error("The password does not match the content of the file")
+			}
+		})
+	}
+}

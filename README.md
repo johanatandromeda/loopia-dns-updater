@@ -99,6 +99,7 @@ Configuration items:
 | domains.ignore                   | List of FQDN that should not be modified by the matchUnknown{4\|6} above                                |
 | loopia.username                  | Loopia API user. The user will call GetSubdomains, GetZoneRecords and UpdateZoneRecord                  |
 | loopia.password                  | Loopia API password                                                                                     |
+| loopia.passwordFile              | File that contains only the password. Use it instead of loopia.password                                 |
 | executeOnChange                  | Command to execute if the relevant IPs are changed                                                      |
 
 Notes:
