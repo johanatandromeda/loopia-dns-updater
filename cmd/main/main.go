@@ -133,8 +133,9 @@ func calculateIpState(addresses map[string]net.Address, conf config.Config) stri
 	for _, l := range ifLines {
 		b.WriteString(l + "\n")
 	}
-	// Include the config, so config changes are applied without an IP change.
-	b.WriteString(fmt.Sprintf("config-%x\n", sha256.Sum256([]byte(fmt.Sprintf("%v", conf)))))
+	// Include the domains so that a change to them is applied without an IP change.
+	// Leave out the login and the hook because they do not affect the records.
+	b.WriteString(fmt.Sprintf("config-%x\n", sha256.Sum256([]byte(fmt.Sprintf("%v", conf.Domains)))))
 	newIps := b.String()
 	return newIps
 }
