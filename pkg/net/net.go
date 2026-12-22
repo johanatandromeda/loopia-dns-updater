@@ -5,113 +5,91 @@ import (
 	"github.com/johanatandromeda/loopia-dns-updater/pkg/config"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 )
 
 // Carrier-grade NAT range (RFC 6598). Not reachable from the internet,
 // but not covered by IsPrivate.
-var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
+// Address holds the public addresses of an interface. IsValid returns false for
+// an address that the interface does not have.
 type Address struct {
-	Ipv4 net.Addr
-	Ipv6 net.Addr
+	Ipv4 netip.Prefix
+	Ipv6 netip.Prefix
 }
 
-func GetGlobalAddresses(config config.Config) (map[string]Address, error) {
-
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-
-	ifInConf := map[string]struct{}{}
-
-	for _, domain := range config.Domains {
-		for _, iface := range domain.Interfaces {
-			ifInConf[iface.IfName] = struct{}{}
-		}
-	}
+func GetGlobalAddresses(conf config.Config) (map[string]Address, error) {
+	// The file exists only on Linux. On other systems all addresses are treated
+	// as equal.
+	ifInet6, _ := os.ReadFile("/proc/net/if_inet6")
+	shortLived := shortLivedIpv6(string(ifInet6))
 
 	addresses := make(map[string]Address)
-	shortLived := shortLivedIpv6()
-
-	for _, i := range ifaces {
-		slog.Debug("Found interface " + i.Name)
-		if _, ok := ifInConf[i.Name]; ok {
-			addrs, err := i.Addrs()
+	for _, domain := range conf.Domains {
+		for _, ifaceConf := range domain.Interfaces {
+			iface, err := net.InterfaceByName(ifaceConf.IfName)
+			if err != nil {
+				return nil, fmt.Errorf("Can't find interface %s: %w", ifaceConf.IfName, err)
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				return nil, fmt.Errorf("Can't read addresses of interface %s: %w", iface.Name, err)
+			}
+			address, err := publicAddress(iface.Name, addrs, shortLived)
 			if err != nil {
 				return nil, err
 			}
-			for _, addr := range addrs {
-				ip, _, err := net.ParseCIDR(addr.String())
-				if err != nil {
-					return nil, err
-				}
-				slog.Debug(fmt.Sprintf("Found address %s", ip))
-				if cgnat.Contains(ip) {
-					slog.Warn(fmt.Sprintf("Skipping carrier-grade NAT address %s on %s", ip, i.Name))
-					continue
-				}
-				if ip.IsGlobalUnicast() && !ip.IsPrivate() {
-					if strings.Contains(ip.String(), ":") {
-						a := getAddressEntry(i.Name, addresses)
-						// After a prefix change, the address with the old prefix stays on the
-						// interface as deprecated. Use it only if there is no other address.
-						if a.Ipv6 != nil && shortLived[ip.String()] {
-							slog.Debug(fmt.Sprintf("Skipping deprecated or temporary IPv6 address %s for %s", addr, i.Name))
-							continue
-						}
-						slog.Debug(fmt.Sprintf("Adding global IPv6 address %s for %s", addr, i.Name))
-						a.Ipv6 = addr
-						addresses[i.Name] = a
-					} else if strings.Contains(ip.String(), ".") {
-						slog.Debug(fmt.Sprintf("Adding global IPv4 address %s for %s", addr, i.Name))
-						a := getAddressEntry(i.Name, addresses)
-						a.Ipv4 = addr
-						addresses[i.Name] = a
-					}
-				}
-			}
+			addresses[iface.Name] = address
 		}
 	}
-
-	// Sanity check
-	for ifName, addr := range addresses {
-		if addr.Ipv6 == nil && addr.Ipv4 == nil {
-			return nil, fmt.Errorf("No global IPv4 or IPv6 address found for interface %s", ifName)
-		}
-	}
-
 	return addresses, nil
 }
 
-func getAddressEntry(name string, addresses map[string]Address) Address {
-	if addr, ok := addresses[name]; ok {
-		return addr
-	} else {
-		addr = Address{}
-		return addr
+func publicAddress(ifName string, addrs []net.Addr, shortLived map[netip.Addr]bool) (Address, error) {
+	var address Address
+	for _, addr := range addrs {
+		prefix, err := netip.ParsePrefix(addr.String())
+		if err != nil {
+			return address, err
+		}
+		ip := prefix.Addr()
+		switch {
+		case cgnat.Contains(ip):
+			slog.Warn(fmt.Sprintf("Skipping carrier-grade NAT address %s on %s", ip, ifName))
+		case !ip.IsGlobalUnicast() || ip.IsPrivate():
+			slog.Debug(fmt.Sprintf("Skipping non-public address %s on %s", ip, ifName))
+		case ip.Is4():
+			address.Ipv4 = prefix
+		// After a prefix change, the address with the old prefix stays on the
+		// interface as deprecated. Use it only if there is no other address.
+		case address.Ipv6.IsValid() && shortLived[ip]:
+			slog.Debug(fmt.Sprintf("Skipping deprecated or temporary address %s on %s", ip, ifName))
+		default:
+			address.Ipv6 = prefix
+		}
 	}
+	slog.Debug(fmt.Sprintf("Using %v for %s", address, ifName))
+	return address, nil
 }
 
-// shortLivedIpv6 returns the deprecated and temporary IPv6 addresses. It reads
-// them from /proc because net.Interface.Addrs does not return address flags.
-// That file exists only on Linux, so the result is empty on other systems.
-func shortLivedIpv6() map[string]bool {
+// shortLivedIpv6 returns the deprecated and temporary addresses in the content of
+// /proc/net/if_inet6. net.Interface.Addrs does not return these flags.
+func shortLivedIpv6(ifInet6 string) map[netip.Addr]bool {
 	const temporary, deprecated = 0x01, 0x20 // From linux/if_addr.h
 
-	shortLived := make(map[string]bool)
-	data, _ := os.ReadFile("/proc/net/if_inet6")
-	for line := range strings.Lines(string(data)) {
-		var ip net.IP
+	shortLived := make(map[netip.Addr]bool)
+	for line := range strings.Lines(ifInet6) {
+		var ip []byte
 		var index, prefixLen, scope, flags int
 		if _, err := fmt.Sscanf(line, "%x %x %x %x %x", &ip, &index, &prefixLen, &scope, &flags); err != nil {
 			slog.Warn(fmt.Sprintf("Can't parse if_inet6 line '%s': %s", line, err))
 			continue
 		}
-		if flags&(temporary|deprecated) != 0 {
-			shortLived[ip.String()] = true
+		if addr, ok := netip.AddrFromSlice(ip); ok && flags&(temporary|deprecated) != 0 {
+			shortLived[addr] = true
 		}
 	}
 	return shortLived

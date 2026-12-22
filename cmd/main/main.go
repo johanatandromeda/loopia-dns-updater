@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path"
-	"sort"
 	"strings"
 )
 
@@ -115,27 +112,9 @@ func writeIpState(newIps string, dataDir string) {
 	_ = os.WriteFile(dataFile, []byte(newIps), 0o600)
 }
 
+// calculateIpState includes the domains so that a change to them is applied
+// without an IP change. It leaves out the login and the hook because they do not
+// affect the records.
 func calculateIpState(addresses map[string]net.Address, conf config.Config) string {
-	ifLines := make([]string, 0, 10)
-	for ifName, addr := range addresses {
-		var ipv4 string
-		var ipv6 string
-		if addr.Ipv4 != nil {
-			ipv4 = addr.Ipv4.String()
-		}
-		if addr.Ipv6 != nil {
-			ipv6 = addr.Ipv6.String()
-		}
-		ifLines = append(ifLines, ifName+"-"+ipv4+"-"+ipv6)
-	}
-	sort.Strings(ifLines)
-	var b bytes.Buffer
-	for _, l := range ifLines {
-		b.WriteString(l + "\n")
-	}
-	// Include the domains so that a change to them is applied without an IP change.
-	// Leave out the login and the hook because they do not affect the records.
-	b.WriteString(fmt.Sprintf("config-%x\n", sha256.Sum256([]byte(fmt.Sprintf("%v", conf.Domains)))))
-	newIps := b.String()
-	return newIps
+	return fmt.Sprintf("%v\n%v\n", addresses, conf.Domains)
 }
