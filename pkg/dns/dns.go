@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	gonet "net"
+	"net/http"
 	"time"
 )
 
@@ -26,6 +27,10 @@ func UpdateRecords(conf config.Config, addresses map[string]net.Address, dry boo
 	if err != nil {
 		log.Fatal(err)
 	}
+	// loopia-go uses http.DefaultTransport, which does not limit the wait for an
+	// answer. A server that accepts the connection but never answers would block
+	// the run forever.
+	http.DefaultTransport.(*http.Transport).ResponseHeaderTimeout = 30 * time.Second
 	failed := false
 	for _, domain := range conf.Domains {
 		aByName := make(map[string]loopia.Record)
